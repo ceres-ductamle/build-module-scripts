@@ -7,7 +7,7 @@
 #
 # classes/seller_partner/ is NOT module-owned business logic:
 #   BUILD_INTEGRATE_SELLER_PARTNER=1 replaces it from shopify-amazon-spapi-connector
-#   (see SHOPIFY_SPAPI_PATH / SHOPIFY_SPAPI_CANDIDATES in build_module.sh).
+#   (cloned from CodeCommit by build_module.sh).
 # Do not put marketplace-module fixes under classes/seller_partner/ — they are wiped
 # on build. Put listing/feed product logic in module files such as:
 #   classes/AmazonJsonFeedsSending.php, functions/products_json.php,

@@ -3,17 +3,30 @@
 # =================================================================================
 # GENERAL-PURPOSE BUILD AUTOMATION SCRIPT
 #
-# Packages a PrestaShop marketplace module for distribution: copies source files
-# (excluding dev artifacts), optional shared common/ integration, optional
-# post-copy steps, then creates a versioned ZIP.
+# Packages a PrestaShop marketplace module for distribution: clones source from
+# CodeCommit, copies files (excluding dev artifacts), optional shared common/
+# integration, optional post-copy steps, then creates a versioned ZIP.
 #
 # WORKFLOW:
-#   1. Prepare build dir, copy source with rsync.
-#   2. [Inside build dir] Optional steps driven by BUILD_* env flags (see below).
-#   3. Extract version from main PHP, create ZIP, remove build dir.
+#   1. Clone the module (and optional common / seller_partner repos) from CodeCommit.
+#   2. Prepare build dir, copy source with rsync.
+#   3. [Inside build dir] Optional steps driven by BUILD_* env flags (see below).
+#   4. Extract version from main PHP, create ZIP next to this script, remove work dir.
 #
 # USAGE:
-#   ./build_module.sh <source_folder> <package_directory> <package_name>
+#   ./build_module.sh <codecommit_repo> <package_directory> <package_name>
+#
+# Git / clone env:
+#   BUILD_REF                 Module branch/tag. Default: latest version branch, else master/main
+#   BUILD_COMMON_REF          Common-classes ref. Default: master, else main
+#   BUILD_SPAPI_REF           shopify-amazon-spapi-connector ref. Default: master, else main
+#   BUILD_GIT_BASE            Default: https://git-codecommit.us-east-1.amazonaws.com/v1/repos
+#   BUILD_MODULE_URL          Full module clone URL override
+#   BUILD_COMMON_URL          Full common-classes clone URL override
+#   BUILD_SPAPI_URL           Full connector clone URL override
+#   BUILD_OUTPUT_DIR          ZIP output directory. Default: directory of this script
+#
+# CodeCommit credentials stay outside this repo (AWS profile / Git credential helper).
 #
 # Optional build flags (export before calling; 1 = enabled, 0 = disabled):
 #   BUILD_INTEGRATE_COMMON_DEPS      Copy Prestashop-Marketplaces-Common-Classes → common/
@@ -36,6 +49,7 @@
 #   ./build_module.sh Prestashop-Cdiscount cdiscount "PrestaShop Cdiscount"
 #   ./build_amazon_saas_module.sh
 #   ./build_amazon_module.sh
+#   BUILD_REF=master ./build_amazon_module.sh
 # =================================================================================
 
 # --- Configuration ---
@@ -44,17 +58,20 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
-# Shared dependency folder (used when BUILD_INTEGRATE_COMMON_DEPS=1).
-COMMON_DEPS_PATH="../Prestashop-Marketplaces-Common-Classes"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BUILD_GIT_BASE="${BUILD_GIT_BASE:-https://git-codecommit.us-east-1.amazonaws.com/v1/repos}"
+COMMON_REPO_NAME="Prestashop-Marketplaces-Common-Classes"
+SPAPI_REPO_NAME="shopify-amazon-spapi-connector"
 
-# shopify-amazon-spapi-connector (used when BUILD_INTEGRATE_SELLER_PARTNER=1).
-# Override with env: SHOPIFY_SPAPI_PATH=/path
-SHOPIFY_SPAPI_PATH="${SHOPIFY_SPAPI_PATH:-}"
-SHOPIFY_SPAPI_CANDIDATES=(
-    "/c/Users/Windows 10/projects/shopify/shopify-amazon-spapi-connector"
-    "/mnt/c/Users/Windows 10/projects/shopify/shopify-amazon-spapi-connector"
-    "C:/Users/Windows 10/projects/shopify/shopify-amazon-spapi-connector"
-)
+COMMON_DEPS_PATH=""
+SHOPIFY_SPAPI_PATH=""
+WORK_DIR=""
+CLONE_ROOT=""
+OUTPUT_DIR=""
+SOURCE_REPO_NAME=""
+MODULE_CLONE_REF=""
+RESOLVED_REF=""
+ZIP_PATH=""
 
 # Paths excluded from the build (copy and sync). Add/remove here only.
 BUILD_EXCLUDE_SEGMENTS=(
@@ -78,19 +95,84 @@ BUILD_EXCLUDE_SEGMENTS=(
     "vendor"
 )
 RSYNC_EXCLUDE_FLAGS=()
+ACTIVE_EXCLUDE_SEGMENTS=()
 
 build_rsync_exclude_flags() {
     RSYNC_EXCLUDE_FLAGS=()
+    ACTIVE_EXCLUDE_SEGMENTS=()
     local _seg
     for _seg in "${BUILD_EXCLUDE_SEGMENTS[@]}"; do
         if [ "$_seg" = "documentation" ] && [ "${BUILD_INCLUDE_DOCUMENTATION:-0}" = "1" ]; then
             continue
         fi
+        ACTIVE_EXCLUDE_SEGMENTS+=( "$_seg" )
         RSYNC_EXCLUDE_FLAGS+=( --exclude="$_seg" )
     done
 }
 
 build_rsync_exclude_flags
+
+path_matches_exclude() {
+    local name="$1"
+    shift
+    local pattern=""
+    for pattern in "$@"; do
+        pattern="${pattern#--exclude=}"
+        # shellcheck disable=SC2254
+        case "$name" in
+            $pattern) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+prune_excluded_paths() {
+    local root="$1"
+    shift
+    local path=""
+    local base=""
+    [ -d "$root" ] || return 0
+    while IFS= read -r -d '' path; do
+        base="$(basename "$path")"
+        if [ -e "$path" ] && path_matches_exclude "$base" "$@"; then
+            rm -rf "$path"
+        fi
+    done < <(find "$root" -mindepth 1 -print0)
+}
+
+sync_tree() {
+    local src="$1"
+    local dest="$2"
+    shift 2
+    mkdir -p "$dest" || handle_error "Failed to create '${dest}'."
+    if command -v rsync &> /dev/null; then
+        rsync -a "${RSYNC_EXCLUDE_FLAGS[@]}" "$@" "${src}/" "${dest}/" \
+            || handle_error "rsync failed to copy files from '${src}'."
+        return
+    fi
+    cp -a "${src}/." "${dest}/" || handle_error "Failed to copy files from '${src}'."
+    prune_excluded_paths "$dest" "${ACTIVE_EXCLUDE_SEGMENTS[@]}" "$@"
+}
+
+sync_runtime_scaffold_dir() {
+    local src="$1"
+    local dest="$2"
+    mkdir -p "$dest" || handle_error "Failed to create '${dest}'."
+    if command -v rsync &> /dev/null; then
+        rsync -a \
+            --include='*/' --include='index.php' --include='.htaccess' --exclude='*' \
+            "${src}/" "${dest}/" \
+            || handle_error "Failed to copy runtime scaffold from '${src}'."
+        return
+    fi
+    local file=""
+    local rel=""
+    while IFS= read -r -d '' file; do
+        rel="${file#${src}/}"
+        mkdir -p "${dest}/$(dirname "$rel")" || handle_error "Failed to create scaffold path for '${rel}'."
+        cp "$file" "${dest}/${rel}" || handle_error "Failed to copy scaffold file '${file}'."
+    done < <(find "$src" \( -name 'index.php' -o -name '.htaccess' \) -type f -print0)
+}
 
 SOURCE_FOLDER=""
 PACKAGE_DIRECTORY=""
@@ -115,6 +197,12 @@ handle_error() {
     exit 1
 }
 
+cleanup_work_dir() {
+    if [ -n "${WORK_DIR:-}" ] && [ -d "$WORK_DIR" ]; then
+        rm -rf "$WORK_DIR"
+    fi
+}
+
 # --- Build options (defaults for a generic marketplace module) ---
 init_build_options() {
     : "${BUILD_INTEGRATE_COMMON_DEPS:=1}"
@@ -125,6 +213,9 @@ init_build_options() {
     : "${BUILD_AMAZON_ENSURE_INDEX:=0}"
     : "${BUILD_AMAZON_DOWNLOAD_CARRIERS:=0}"
     : "${BUILD_INCLUDE_DOCUMENTATION:=0}"
+    : "${BUILD_REF:=latest}"
+    : "${BUILD_COMMON_REF:=}"
+    : "${BUILD_SPAPI_REF:=}"
 }
 
 is_build_enabled() {
@@ -133,6 +224,186 @@ is_build_enabled() {
 
 log_build_options() {
     log_info "Build options: common_deps=${BUILD_INTEGRATE_COMMON_DEPS} seller_partner=${BUILD_INTEGRATE_SELLER_PARTNER} composer_vendor=${BUILD_INSTALL_COMPOSER_VENDOR} prune=${BUILD_AMAZON_PRUNE} runtime_scaffold=${BUILD_ENSURE_RUNTIME_SCAFFOLD} index_php=${BUILD_AMAZON_ENSURE_INDEX} carriers=${BUILD_AMAZON_DOWNLOAD_CARRIERS} documentation=${BUILD_INCLUDE_DOCUMENTATION}"
+}
+
+canonical_repo_name() {
+    case "$1" in
+        PrestaShop-Cdiscount|Prestashop-Cdiscount)
+            echo "Prestashop-Cdiscount"
+            ;;
+        PrestaShop-Sonice-Retour|PrestaShop-SoNice-Retour)
+            echo "PrestaShop-SoNice-Retour"
+            ;;
+        *)
+            echo "$1"
+            ;;
+    esac
+}
+
+repo_clone_url() {
+    local repo_name="$1"
+    local override_url="$2"
+    if [ -n "$override_url" ]; then
+        echo "$override_url"
+        return
+    fi
+    echo "${BUILD_GIT_BASE%/}/${repo_name}"
+}
+
+REMOTE_BRANCH_NAMES=()
+
+load_remote_branch_names() {
+    local url="$1"
+    local heads=""
+    REMOTE_BRANCH_NAMES=()
+    heads="$(GIT_TERMINAL_PROMPT=0 git ls-remote --heads "$url")" \
+        || handle_error "Cannot list branches for '${url}'. Check CodeCommit credentials and repository name."
+    local line=""
+    local ref=""
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        ref="${line#*$'\t'}"
+        ref="${ref#refs/heads/}"
+        [ -n "$ref" ] && REMOTE_BRANCH_NAMES+=( "$ref" )
+    done <<< "$heads"
+    [ "${#REMOTE_BRANCH_NAMES[@]}" -gt 0 ] || handle_error "No branches found on '${url}'."
+}
+
+remote_has_branch() {
+    local branch="$1"
+    local name=""
+    for name in "${REMOTE_BRANCH_NAMES[@]}"; do
+        [ "$name" = "$branch" ] && return 0
+    done
+    return 1
+}
+
+resolve_default_branch() {
+    if remote_has_branch "master"; then
+        RESOLVED_REF="master"
+        return
+    fi
+    if remote_has_branch "main"; then
+        RESOLVED_REF="main"
+        return
+    fi
+    handle_error "Neither master nor main exists on the remote."
+}
+
+is_pure_version_branch() {
+    [[ "$1" =~ ^v?[0-9]+(\.[0-9]+){1,3}$ ]]
+}
+
+resolve_latest_version_branch() {
+    local name=""
+    local key=""
+    local best_name=""
+    local best_key=""
+    local higher=""
+
+    for name in "${REMOTE_BRANCH_NAMES[@]}"; do
+        is_pure_version_branch "$name" || continue
+        key="${name#v}"
+        if [ -z "$best_name" ]; then
+            best_name="$name"
+            best_key="$key"
+            continue
+        fi
+        higher="$(printf '%s\n%s\n' "$best_key" "$key" | sort -V | tail -n 1)"
+        if [ "$higher" = "$key" ] && [ "$key" != "$best_key" ]; then
+            best_name="$name"
+            best_key="$key"
+        elif [ "$key" = "$best_key" ] && [[ "$name" == v* ]] && [[ "$best_name" != v* ]]; then
+            best_name="$name"
+        fi
+    done
+
+    RESOLVED_REF="$best_name"
+}
+
+resolve_module_ref() {
+    local requested="${BUILD_REF:-latest}"
+    if [ "$requested" != "latest" ]; then
+        remote_has_branch "$requested" || handle_error "Requested BUILD_REF '${requested}' was not found on the module remote."
+        RESOLVED_REF="$requested"
+        return
+    fi
+    resolve_latest_version_branch
+    if [ -n "$RESOLVED_REF" ]; then
+        return
+    fi
+    resolve_default_branch
+}
+
+resolve_dependency_ref() {
+    local requested="$1"
+    if [ -n "$requested" ] && [ "$requested" != "latest" ]; then
+        remote_has_branch "$requested" || handle_error "Requested dependency ref '${requested}' was not found on the remote."
+        RESOLVED_REF="$requested"
+        return
+    fi
+    if [ "$requested" = "latest" ]; then
+        resolve_latest_version_branch
+        if [ -n "$RESOLVED_REF" ]; then
+            return
+        fi
+    fi
+    resolve_default_branch
+}
+
+clone_repo() {
+    local url="$1"
+    local ref="$2"
+    local dest="$3"
+    log_info "Cloning ${url} @ ${ref}..."
+    GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "$ref" --single-branch "$url" "$dest" \
+        || handle_error "git clone failed for '${url}' (ref '${ref}'). Check CodeCommit credentials and branch name."
+    log_success "Cloned ${url} @ ${ref} ($(git -C "$dest" rev-parse --short HEAD))."
+}
+
+prepare_work_dir() {
+    command -v git &> /dev/null || handle_error "git is required."
+    WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/prestashop-module-build.XXXXXX")" \
+        || handle_error "Failed to create temporary work directory."
+    CLONE_ROOT="${WORK_DIR}/clones"
+    mkdir -p "$CLONE_ROOT" || handle_error "Failed to create clone directory."
+    trap cleanup_work_dir EXIT
+    log_info "Work directory: ${WORK_DIR}"
+}
+
+fetch_sources() {
+    local module_url=""
+    local common_url=""
+    local spapi_url=""
+    local common_ref=""
+    local spapi_ref=""
+
+    SOURCE_REPO_NAME="$(canonical_repo_name "$SOURCE_FOLDER")"
+    module_url="$(repo_clone_url "$SOURCE_REPO_NAME" "${BUILD_MODULE_URL:-}")"
+    load_remote_branch_names "$module_url"
+    resolve_module_ref
+    MODULE_CLONE_REF="$RESOLVED_REF"
+    log_info "Module repo '${SOURCE_REPO_NAME}' → ref '${MODULE_CLONE_REF}'"
+    clone_repo "$module_url" "$MODULE_CLONE_REF" "${CLONE_ROOT}/${SOURCE_REPO_NAME}"
+    SOURCE_FOLDER="${CLONE_ROOT}/${SOURCE_REPO_NAME}"
+
+    if is_build_enabled BUILD_INTEGRATE_COMMON_DEPS; then
+        common_url="$(repo_clone_url "$COMMON_REPO_NAME" "${BUILD_COMMON_URL:-}")"
+        load_remote_branch_names "$common_url"
+        resolve_dependency_ref "${BUILD_COMMON_REF:-}"
+        common_ref="$RESOLVED_REF"
+        clone_repo "$common_url" "$common_ref" "${CLONE_ROOT}/${COMMON_REPO_NAME}"
+        COMMON_DEPS_PATH="${CLONE_ROOT}/${COMMON_REPO_NAME}"
+    fi
+
+    if is_build_enabled BUILD_INTEGRATE_SELLER_PARTNER; then
+        spapi_url="$(repo_clone_url "$SPAPI_REPO_NAME" "${BUILD_SPAPI_URL:-}")"
+        load_remote_branch_names "$spapi_url"
+        resolve_dependency_ref "${BUILD_SPAPI_REF:-}"
+        spapi_ref="$RESOLVED_REF"
+        clone_repo "$spapi_url" "$spapi_ref" "${CLONE_ROOT}/${SPAPI_REPO_NAME}"
+        SHOPIFY_SPAPI_PATH="${CLONE_ROOT}/${SPAPI_REPO_NAME}"
+    fi
 }
 
 prepare_directory() {
@@ -144,9 +415,7 @@ prepare_directory() {
 
 copy_source_files() {
     log_info "Copying source files (excluding dev artifacts)..."
-    command -v rsync &> /dev/null || handle_error "rsync is required."
-    rsync -av "${RSYNC_EXCLUDE_FLAGS[@]}" "${SOURCE_FOLDER}/" "./$PACKAGE_DIRECTORY/" \
-        || handle_error "rsync failed to copy files from '${SOURCE_FOLDER}'."
+    sync_tree "${SOURCE_FOLDER}" "./$PACKAGE_DIRECTORY"
     log_success "Source files copied."
 }
 
@@ -161,12 +430,10 @@ integrate_dependencies() {
         fi
         rm -rf "common" || handle_error "Failed to remove pre-existing 'common' folder. Check permissions."
         mkdir "common" || handle_error "Failed to create 'common' folder. Check permissions."
-        rsync -av "${RSYNC_EXCLUDE_FLAGS[@]}" "${COMMON_DEPS_PATH}/" "common/" \
-            || handle_error "Failed to copy shared dependencies from '${COMMON_DEPS_PATH}'."
+        sync_tree "${COMMON_DEPS_PATH}" "common"
         if [ -n "$module_common_backup" ] && [ -d "$module_common_backup" ]; then
             log_info "Overlaying module-specific common/ files..."
-            rsync -av "${RSYNC_EXCLUDE_FLAGS[@]}" "${module_common_backup}/" "common/" \
-                || handle_error "Failed to overlay module common/ files."
+            sync_tree "${module_common_backup}" "common"
             rm -rf "$module_common_backup"
         fi
         log_success "Shared dependencies integrated."
@@ -180,16 +447,7 @@ integrate_seller_partner() {
     log_info "NOTE: This replaces ./classes/seller_partner entirely. Module-specific listing/feed"
     log_info "      logic must live outside that tree (e.g. AmazonJsonFeedsSending.php)."
     if [ -z "$SHOPIFY_SPAPI_PATH" ] || [ ! -d "$SHOPIFY_SPAPI_PATH" ]; then
-        SHOPIFY_SPAPI_PATH=""
-        for candidate in "${SHOPIFY_SPAPI_CANDIDATES[@]}"; do
-            if [ -d "$candidate" ]; then
-                SHOPIFY_SPAPI_PATH="$candidate"
-                break
-            fi
-        done
-    fi
-    if [ -z "$SHOPIFY_SPAPI_PATH" ] || [ ! -d "$SHOPIFY_SPAPI_PATH" ]; then
-        handle_error "shopify-amazon-spapi-connector not found. Set SHOPIFY_SPAPI_PATH or edit SHOPIFY_SPAPI_CANDIDATES."
+        handle_error "shopify-amazon-spapi-connector clone not found at '${SHOPIFY_SPAPI_PATH}'."
     fi
     log_info "Source: ${SHOPIFY_SPAPI_PATH}"
     rm -rf ./classes/seller_partner
@@ -204,15 +462,13 @@ integrate_seller_partner() {
         --exclude=composer.lock
         --exclude=changelog.txt
     )
-    rsync -av "${RSYNC_EXCLUDE_FLAGS[@]}" "${seller_partner_exclude[@]}" \
-        "${SHOPIFY_SPAPI_PATH}/" "./classes/seller_partner/" \
-        || handle_error "Copy of seller_partner failed."
+    sync_tree "${SHOPIFY_SPAPI_PATH}" "./classes/seller_partner" "${seller_partner_exclude[@]}"
     log_success "seller_partner integrated (connector overwrite complete)."
 
     # Connector ships a global IAmazonSellerPartnerLogger. SaaS AmazonLogger (PS8) requires
     # Amazonsaas\Classes\SellerPartner\IAmazonSellerPartnerLogger — restore that pairing from
     # module source when present, otherwise the ZIP reintroduces the ClassNotFoundError.
-    local module_logger_iface="../${SOURCE_FOLDER}/classes/seller_partner/IAmazonSellerPartnerLogger.php"
+    local module_logger_iface="${SOURCE_FOLDER}/classes/seller_partner/IAmazonSellerPartnerLogger.php"
     if [ -f "$module_logger_iface" ] && grep -q 'namespace Amazonsaas\\Classes\\SellerPartner' "$module_logger_iface"; then
         cp "$module_logger_iface" "./classes/seller_partner/IAmazonSellerPartnerLogger.php" \
             || handle_error "Failed to restore namespaced IAmazonSellerPartnerLogger from module source."
@@ -224,7 +480,7 @@ integrate_seller_partner() {
     # under classes/seller_partner/platform_connector/prestashop/. Restore those three files
     # after rsync when the module source has Amazonsaas imports — Legacy amazon copies do not,
     # so Legacy ZIPs stay free of Amazonsaas\ use statements.
-    local saas_ps_connector_dir="../${SOURCE_FOLDER}/classes/seller_partner/platform_connector/prestashop"
+    local saas_ps_connector_dir="${SOURCE_FOLDER}/classes/seller_partner/platform_connector/prestashop"
     local dest_ps_connector_dir="./classes/seller_partner/platform_connector/prestashop"
     local saas_ps_file=""
     local restored_ps_connectors=0
@@ -250,7 +506,7 @@ integrate_seller_partner() {
     # SaaS packages must ship all three overlays; otherwise merchants get ClassNotFound on Configure.
     if [ "$PACKAGE_DIRECTORY" = "amazonsaas" ]; then
         if [ "$restored_ps_connectors" -lt 3 ]; then
-            handle_error "SaaS build requires restore of all 3 Prestashop connectors with 'use Amazonsaas\\Classes\\' (got ${restored_ps_connectors}/3). Keep Amazonsaas imports in ${SOURCE_FOLDER}/classes/seller_partner/platform_connector/prestashop/{AmazonSPConnectorPSMkp,AmazonSPConnectorPSRegion,AmazonSPAuthPS}.php — do not rely on the shared connector for those use lines."
+            handle_error "SaaS build requires restore of all 3 Prestashop connectors with 'use Amazonsaas\\Classes\\' (got ${restored_ps_connectors}/3). Keep Amazonsaas imports in ${SOURCE_REPO_NAME}/classes/seller_partner/platform_connector/prestashop/{AmazonSPConnectorPSMkp,AmazonSPConnectorPSRegion,AmazonSPAuthPS}.php — do not rely on the shared connector for those use lines."
         fi
         for saas_ps_file in \
             AmazonSPConnectorPSMkp.php \
@@ -357,8 +613,8 @@ install_composer_vendor() {
 
 copy_htaccess_file() {
     log_info "Checking for .htaccess in source..."
-    if [ -f "../$SOURCE_FOLDER/.htaccess" ]; then
-        cp "../$SOURCE_FOLDER/.htaccess" "./" || handle_error "Failed to copy .htaccess. Check permissions."
+    if [ -f "${SOURCE_FOLDER}/.htaccess" ]; then
+        cp "${SOURCE_FOLDER}/.htaccess" "./" || handle_error "Failed to copy .htaccess. Check permissions."
         log_success ".htaccess copied into build."
     else
         log_info "No .htaccess in source; skipping (optional)."
@@ -424,15 +680,12 @@ amazon_prune() {
 }
 
 ensure_runtime_scaffold() {
-    local src="../$SOURCE_FOLDER"
+    local src="$SOURCE_FOLDER"
     log_info "Ensuring runtime scaffold (logs/, vidr/invoices/)..."
     for runtime_dir in logs vidr; do
         if [ -d "$src/$runtime_dir" ]; then
             mkdir -p "./$runtime_dir"
-            rsync -av \
-                --include='*/' --include='index.php' --include='.htaccess' --exclude='*' \
-                "$src/$runtime_dir/" "./$runtime_dir/" \
-                || handle_error "Failed to copy ${runtime_dir}/ scaffold."
+            sync_runtime_scaffold_dir "$src/$runtime_dir" "./$runtime_dir"
         fi
     done
     if [ ! -d "./vidr/invoices" ]; then
@@ -532,12 +785,13 @@ extract_package_version() {
         handle_error "Version not found in '${main_project_file}'. Set \$this->version = 'x.y.z';"
     fi
     ZIP_FILE="${PACKAGE_DIRECTORY,,}-v${VERSION}.zip"
-    log_success "Version '${VERSION}'. Archive: '${ZIP_FILE}'."
+    ZIP_PATH="${OUTPUT_DIR}/${ZIP_FILE}"
+    log_success "Version '${VERSION}'. Archive: '${ZIP_PATH}'."
 }
 
 create_archive() {
-    log_info "Creating archive '${ZIP_FILE}'..."
-    rm -f "$ZIP_FILE"
+    log_info "Creating archive '${ZIP_PATH}'..."
+    rm -f "$ZIP_PATH"
     local archiver_tool=""
     if command -v 7z &> /dev/null; then
         archiver_tool="7z"
@@ -547,51 +801,23 @@ create_archive() {
         archiver_tool="winrar"
     fi
     if [[ -z "$archiver_tool" ]]; then
-        log_error "No compression tool found (7z, zip, or WinRAR)."
-        read -p "Install 7z now? [y/N]: " choice
-        case "$choice" in
-            y|Y)
-                log_info "Installing p7zip..."
-                if command -v apt-get &> /dev/null; then
-                    sudo apt-get update && sudo apt-get install -y p7zip-full
-                elif command -v dnf &> /dev/null; then
-                    sudo dnf install -y p7zip p7zip-plugins
-                elif command -v yum &> /dev/null; then
-                    sudo yum install -y p7zip p7zip-plugins
-                elif command -v pacman &> /dev/null; then
-                    sudo pacman -S --noconfirm p7zip
-                elif command -v brew &> /dev/null; then
-                    brew install p7zip
-                else
-                    handle_error "Unknown package manager. Install 7z or zip manually."
-                fi
-                if command -v 7z &> /dev/null; then
-                    archiver_tool="7z"
-                    log_success "7z installed."
-                else
-                    handle_error "7z still not available after install. Install manually."
-                fi
-                ;;
-            *)
-                handle_error "Install 7z, zip, or WinRAR to create the archive."
-                ;;
-        esac
+        handle_error "No compression tool found (7z, zip, or WinRAR)."
     fi
     case "$archiver_tool" in
         "7z")
-            7z a "$ZIP_FILE" "$PACKAGE_DIRECTORY/*" > /dev/null || handle_error "7z failed."
+            7z a "$ZIP_PATH" "$PACKAGE_DIRECTORY/*" > /dev/null || handle_error "7z failed."
             ;;
         "zip")
-            zip -r -q "$ZIP_FILE" "$PACKAGE_DIRECTORY" || handle_error "zip failed."
+            zip -r -q "$ZIP_PATH" "$PACKAGE_DIRECTORY" || handle_error "zip failed."
             ;;
         "winrar")
-            "c:\\Program Files\\WinRAR\\WinRAR.exe" a -afzip "$ZIP_FILE" "$PACKAGE_DIRECTORY\\*" > /dev/null || handle_error "WinRAR failed."
+            "c:\\Program Files\\WinRAR\\WinRAR.exe" a -afzip "$ZIP_PATH" "$PACKAGE_DIRECTORY\\*" > /dev/null || handle_error "WinRAR failed."
             ;;
         *)
             handle_error "No archiver selected."
             ;;
     esac
-    log_success "Archive created: ${ZIP_FILE}"
+    log_success "Archive created: ${ZIP_PATH}"
 }
 
 final_cleanup() {
@@ -603,7 +829,7 @@ final_cleanup() {
 main() {
     if [ "$#" -ne 3 ]; then
         log_error "Incorrect number of arguments (expected 3)."
-        log_error "Usage: $0 <source_folder> <package_directory> <package_name>"
+        log_error "Usage: $0 <codecommit_repo> <package_directory> <package_name>"
         log_error "Example: $0 Prestashop-Cdiscount cdiscount \"PrestaShop Cdiscount\""
         log_error "Amazon SaaS profile: ./build_amazon_saas_module.sh"
         log_error "Legacy Amazon profile: ./build_amazon_module.sh"
@@ -616,10 +842,18 @@ main() {
     SOURCE_FOLDER="$1"
     PACKAGE_DIRECTORY="$2"
     PACKAGE_NAME="$3"
+    OUTPUT_DIR="${BUILD_OUTPUT_DIR:-$SCRIPT_DIR}"
+    mkdir -p "$OUTPUT_DIR" || handle_error "Failed to create output directory '${OUTPUT_DIR}'."
+    OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
-    log_info "Build: ${PACKAGE_NAME} (source: ${SOURCE_FOLDER} → ${PACKAGE_DIRECTORY})"
+    log_info "Build: ${PACKAGE_NAME} (repo: ${SOURCE_FOLDER} → ${PACKAGE_DIRECTORY})"
+    log_info "ZIP output directory: ${OUTPUT_DIR}"
     log_build_options
 
+    prepare_work_dir
+    fetch_sources
+
+    cd "$WORK_DIR" || handle_error "Cannot enter work directory '${WORK_DIR}'."
     prepare_directory
     copy_source_files
 
@@ -632,7 +866,7 @@ main() {
     create_archive
     final_cleanup
 
-    log_success "Build finished: ${ZIP_FILE}"
+    log_success "Build finished: ${ZIP_PATH}"
 }
 
 main "$@"

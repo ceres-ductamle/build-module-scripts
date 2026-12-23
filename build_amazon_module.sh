@@ -3,7 +3,7 @@
 # =================================================================================
 # Legacy Amazon module build — profile for build_module.sh
 #
-# Integrates shared common classes and shopify-amazon-spapi-connector from external repos.
+# Integrates shared common classes and shopify-amazon-spapi-connector cloned from CodeCommit.
 # BUILD_INTEGRATE_SELLER_PARTNER=1 replaces classes/seller_partner/ from the connector —
 # do not put module-specific listing/feed logic there (use AmazonJsonFeedsSending etc.).
 # The copy leaves out connector vendor/, tools/, examples/, swagger/, and Composer files.
