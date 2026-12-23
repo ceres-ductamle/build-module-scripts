@@ -1,59 +1,61 @@
 # PrestaShop module build scripts
 
-Đóng gói module PrestaShop thành file ZIP để phát hành. Script clone source từ AWS CodeCommit, loại file dev, tích hợp dependency khi cần, rồi tạo ZIP cạnh các file build.
+Package PrestaShop marketplace modules into release ZIP files. The scripts clone source from AWS CodeCommit, drop development files, integrate shared dependencies when needed, and write the ZIP next to the build scripts.
 
-Có thể chạy từ bất kỳ thư mục nào. Không cần checkout sẵn source module trên máy.
+You can run a build from any working directory. A local checkout of the module source is not required.
 
-## Yêu cầu
+Vietnamese guide: [README.vi.md](README.vi.md)
 
-- `bash` (Git Bash trên Windows)
+## Requirements
+
+- `bash` (Git Bash on Windows)
 - `git`
-- Quyền clone CodeCommit (`us-east-1`)
-- `7z`, `zip`, hoặc WinRAR
-- `rsync` nếu có; nếu không, script tự copy bằng `cp`
-- `composer` khi build Amazon SaaS
-- `curl` khi build Amazon SaaS (tải carrier INI)
+- Permission to clone CodeCommit (`us-east-1`)
+- `7z`, `zip`, or WinRAR
+- `rsync` if available; otherwise the scripts copy with `cp`
+- `composer` for Amazon SaaS builds
+- `curl` for Amazon SaaS builds (carrier INI download)
 
-Trên Windows, dùng **Git Bash**. WSL chỉ chạy được khi WSL cũng có credential CodeCommit.
+On Windows, use **Git Bash**. WSL works only when WSL also has CodeCommit credentials.
 
-## Credential CodeCommit
+## CodeCommit credentials
 
-Không ghi access key vào repo này.
+Do not store access keys in this repository.
 
-Máy build cần clone được:
+The build machine must be able to clone:
 
 ```text
 https://git-codecommit.us-east-1.amazonaws.com/v1/repos/<repo>
 ```
 
-Cách thường dùng trên Windows:
+Typical Windows setup:
 
-1. Cài Git for Windows (có Git Credential Manager).
-2. Lưu AWS credential trên máy, ví dụ `%USERPROFILE%\.aws\credentials`.
-3. Cho Git dùng helper CodeCommit nếu chưa có:
+1. Install Git for Windows (includes Git Credential Manager).
+2. Store AWS credentials on the machine, for example `%USERPROFILE%\.aws\credentials`.
+3. Use a Git credential helper if it is not already configured:
 
 ```bash
 git config --global credential.helper manager
 ```
 
-Hoặc helper AWS:
+Or the AWS helper:
 
 ```bash
 git config --global credential.helper "!aws codecommit credential-helper $@"
 git config --global credential.UseHttpPath true
 ```
 
-Kiểm tra nhanh:
+Quick check:
 
 ```bash
 git ls-remote --heads https://git-codecommit.us-east-1.amazonaws.com/v1/repos/Prestashop-Cdiscount
 ```
 
-Nếu lệnh này hỏi username/password hoặc báo lỗi quyền, build sẽ dừng ở bước clone.
+If that command asks for a username/password or fails with a permission error, the build will stop at clone time.
 
-## Cách build
+## Build
 
-Mở Git Bash, chạy wrapper tương ứng. Không cần `cd` vào thư mục script.
+Open Git Bash and run the matching wrapper. You do not need to `cd` into the script directory.
 
 ```bash
 "/c/Users/Windows 10/projects/prestashop/build-module-scripts/build_cdiscount_module.sh"
@@ -61,25 +63,25 @@ Mở Git Bash, chạy wrapper tương ứng. Không cần `cd` vào thư mục s
 "/c/Users/Windows 10/projects/prestashop/build-module-scripts/build_amazon_saas_module.sh"
 ```
 
-Nếu đang đứng trong thư mục script:
+If you are already in the script directory:
 
 ```bash
 ./build_cdiscount_module.sh
 ./build_rakuten_france_module.sh
 ```
 
-ZIP được ghi vào thư mục chứa `build_module.sh`, ví dụ:
+The ZIP is written to the directory that contains `build_module.sh`, for example:
 
 ```text
 priceminister-v4.4.60.zip
 amazon-v5.4.47.zip
 ```
 
-File `*.zip` đã nằm trong `.gitignore`.
+`*.zip` is listed in `.gitignore`.
 
-## Script theo module
+## Scripts by module
 
-| Script | Repo CodeCommit | ZIP |
+| Script | CodeCommit repo | ZIP |
 |---|---|---|
 | `build_amazon_module.sh` | `Prestashop-Amazon` | `amazon-vX.Y.Z.zip` |
 | `build_amazon_saas_module.sh` | `Prestashop-SAAS-Module` | `amazonsaas-vX.Y.Z.zip` |
@@ -95,81 +97,81 @@ File `*.zip` đã nằm trong `.gitignore`.
 | `build_so_colissimo_liberte_module.sh` | `PrestaShop-Soliberte` | `soliberte-vX.Y.Z.zip` |
 | `build_so_colissimo_flexibilite_module.sh` | `PrestaShop-Soflexibility` | `soflexibilite-vX.Y.Z.zip` |
 
-Dependency dùng chung:
+Shared dependencies:
 
-| Repo | Khi nào clone | Ref mặc định |
+| Repo | When it is cloned | Default ref |
 |---|---|---|
-| `Prestashop-Marketplaces-Common-Classes` | Hầu hết module, trừ Amazon SaaS | `master`, không có thì `main` |
-| `shopify-amazon-spapi-connector` | Amazon và Amazon SaaS | `master`, không có thì `main` |
+| `Prestashop-Marketplaces-Common-Classes` | Most modules, except Amazon SaaS | `master`, otherwise `main` |
+| `shopify-amazon-spapi-connector` | Amazon and Amazon SaaS | `master`, otherwise `main` |
 
-Các script cũ `build_cdiscount.sh`, `build_mirakl.sh`, `build_rakuten.sh`, `build_rakuten_france.sh` không còn là luồng chính.
+The older scripts `build_cdiscount.sh`, `build_mirakl.sh`, `build_rakuten.sh`, and `build_rakuten_france.sh` are no longer the main build path.
 
-## Branch được clone
+## Cloned branch
 
-Mặc định module lấy **branch version mới nhất**, ví dụ `v5.4.47`, `v4.5.55`, `v1.4.92`.
+By default a module is cloned from the **latest version branch**, for example `v5.4.47`, `v4.5.55`, or `v1.4.92`.
 
-Chỉ nhận tên version thuần:
+Only plain version names are accepted:
 
 - `v5.4.47`
 - `4.5.54.2`
 - `2.7.3`
 
-Bỏ qua branch kiểu `v4.5.55-fix-...` hoặc `feature/...`.
+Branches such as `v4.5.55-fix-...` or `feature/...` are ignored.
 
-Nếu repo không có branch version, script lấy `master`, không có thì `main`.
+If the repository has no version branch, the script uses `master`, otherwise `main`.
 
-Ép branch khác:
+Force a different branch:
 
 ```bash
 BUILD_REF=master ./build_amazon_module.sh
 BUILD_REF=v5.4.47 ./build_amazon_module.sh
 ```
 
-Version trong tên ZIP lấy từ `$this->version` trong file PHP chính của module, không lấy từ tên branch.
+The version in the ZIP file name comes from `$this->version` in the module main PHP file, not from the branch name.
 
-## Biến môi trường
+## Environment variables
 
-| Biến | Ý nghĩa |
+| Variable | Meaning |
 |---|---|
-| `BUILD_REF` | Branch/tag module. Mặc định: version mới nhất |
-| `BUILD_COMMON_REF` | Ref common classes. Mặc định: `master`/`main` |
-| `BUILD_SPAPI_REF` | Ref SP-API connector. Mặc định: `master`/`main` |
-| `BUILD_OUTPUT_DIR` | Thư mục ghi ZIP. Mặc định: thư mục script |
-| `BUILD_GIT_BASE` | Base URL CodeCommit |
-| `BUILD_MODULE_URL` | URL clone module đầy đủ |
-| `BUILD_COMMON_URL` | URL clone common đầy đủ |
-| `BUILD_SPAPI_URL` | URL clone connector đầy đủ |
+| `BUILD_REF` | Module branch/tag. Default: latest version |
+| `BUILD_COMMON_REF` | Common-classes ref. Default: `master`/`main` |
+| `BUILD_SPAPI_REF` | SP-API connector ref. Default: `master`/`main` |
+| `BUILD_OUTPUT_DIR` | ZIP output directory. Default: script directory |
+| `BUILD_GIT_BASE` | CodeCommit base URL |
+| `BUILD_MODULE_URL` | Full module clone URL |
+| `BUILD_COMMON_URL` | Full common-classes clone URL |
+| `BUILD_SPAPI_URL` | Full connector clone URL |
 
-Ví dụ ghi ZIP chỗ khác:
+Write the ZIP somewhere else:
 
 ```bash
 BUILD_OUTPUT_DIR="/c/Users/Windows 10/Downloads" ./build_fnac_module.sh
 ```
 
-## Amazon và Amazon SaaS
+## Amazon and Amazon SaaS
 
-`classes/seller_partner/` bị ghi đè từ `shopify-amazon-spapi-connector`. Không đặt logic listing/feed riêng của module vào thư mục đó.
+`classes/seller_partner/` is overwritten from `shopify-amazon-spapi-connector`. Do not put module-specific listing/feed logic in that tree.
 
-Amazon SaaS còn:
+Amazon SaaS also:
 
-- chạy `composer install --no-dev`
-- khôi phục `logs/`, `vidr/`
-- tải carrier INI từ S3
-- bắt buộc giữ `use Amazonsaas\Classes\...` trong 3 file Prestashop connector
+- runs `composer install --no-dev`
+- restores `logs/` and `vidr/`
+- downloads carrier INI files from S3
+- requires `use Amazonsaas\Classes\...` in the 3 Prestashop connector files
 
-## Lỗi thường gặp
+## Common errors
 
 **`could not read Username` / clone failed**  
-Git chưa có credential CodeCommit. Kiểm tra bằng `git ls-remote` như trên.
+Git has no CodeCommit credentials. Check with `git ls-remote` as shown above.
 
 **`Neither master nor main exists`**  
-Repo không có branch mặc định và cũng không có branch version. Truyền `BUILD_REF=...`.
+The repository has neither a default branch nor a version branch. Pass `BUILD_REF=...`.
 
 **`Main module file not found`**  
-Tên thư mục ZIP (`cdiscount`, `amazon`, …) phải trùng file PHP chính (`cdiscount.php`, `amazon.php`).
+The ZIP directory name (`cdiscount`, `amazon`, …) must match the main PHP file (`cdiscount.php`, `amazon.php`).
 
 **`composer not found`**  
-Cài Composer, hoặc chỉ xảy ra với Amazon SaaS.
+Install Composer. This applies to Amazon SaaS builds.
 
-**Chạy được trên Git Bash nhưng WSL thất bại**  
-WSL đang dùng Git/credential riêng. Cấu hình credential trong WSL, hoặc build bằng Git Bash.
+**Works in Git Bash but fails in WSL**  
+WSL uses its own Git/credential setup. Configure credentials in WSL, or build with Git Bash.
