@@ -53,7 +53,33 @@ git ls-remote --heads https://git-codecommit.us-east-1.amazonaws.com/v1/repos/Pr
 
 If that command asks for a username/password or fails with a permission error, the build will stop at clone time.
 
-## Build
+## Build from a module checkout
+
+Each supported module repository contains the same `scripts/build.sh` bootstrap.
+From the module root, in Git Bash:
+
+```bash
+./scripts/build.sh              # latest version branch
+./scripts/build.sh v5.4.47      # a specific branch already pushed to CodeCommit
+./scripts/build.sh --help
+```
+
+The bootstrap finds this repository in this order:
+
+1. `$BUILD_SCRIPTS_DIR`, if set
+2. `../build-module-scripts`, next to the module repository
+3. `${XDG_CACHE_HOME:-$HOME/.cache}/build-module-scripts`, cloned from GitHub
+
+It then runs `module_build.sh`, which always updates this checkout with
+`git pull --ff-only` and maps the module folder name to the matching
+`build_*_module.sh` profile. The shared checkout must have no uncommitted
+changes to tracked files.
+
+The ZIP is written to the current directory. The build clones the module from
+CodeCommit, so commit and push local changes first. The `scripts/` folder is
+excluded from the ZIP.
+
+## Build from this repository
 
 Open Git Bash and run the matching wrapper. You do not need to `cd` into the script directory.
 

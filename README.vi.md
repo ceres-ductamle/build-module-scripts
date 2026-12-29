@@ -53,7 +53,32 @@ git ls-remote --heads https://git-codecommit.us-east-1.amazonaws.com/v1/repos/Pr
 
 Nếu lệnh này hỏi username/password hoặc báo lỗi quyền, build sẽ dừng ở bước clone.
 
-## Cách build
+## Build từ source module
+
+Mỗi repo module được hỗ trợ có cùng file bootstrap `scripts/build.sh`.
+Đứng tại thư mục gốc module, trong Git Bash:
+
+```bash
+./scripts/build.sh              # branch version mới nhất
+./scripts/build.sh v5.4.47      # branch đã push lên CodeCommit
+./scripts/build.sh --help
+```
+
+Bootstrap tìm repo này theo thứ tự:
+
+1. `$BUILD_SCRIPTS_DIR`, nếu đã set
+2. `../build-module-scripts`, cạnh repo module
+3. `${XDG_CACHE_HOME:-$HOME/.cache}/build-module-scripts`, clone từ GitHub
+
+Sau đó chạy `module_build.sh`: luôn cập nhật checkout này bằng
+`git pull --ff-only`, rồi map tên thư mục module sang profile
+`build_*_module.sh` tương ứng. Checkout script chung không được còn
+thay đổi chưa commit trên file đã track.
+
+ZIP được ghi vào thư mục đang đứng. Build clone module từ CodeCommit,
+nên phải commit và push thay đổi local trước. Thư mục `scripts/` bị loại khỏi ZIP.
+
+## Build từ repo này
 
 Mở Git Bash, chạy wrapper tương ứng. Không cần `cd` vào thư mục script.
 
